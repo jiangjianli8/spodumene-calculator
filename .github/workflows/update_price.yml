@@ -3,8 +3,12 @@ name: 更新碳酸锂期货行情
 on:
   schedule:
     - cron: '*/5 1-7 * * 1-5'
-    - cron: '35,50 7 * * 1-5'
   workflow_dispatch:
+
+# 同一时间只跑一个行情更新，避免并发推送互相顶掉
+concurrency:
+  group: update-price-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   update-price:
@@ -38,7 +42,20 @@ jobs:
             echo "行情无变化，跳过推送"
           else
             git commit -m "auto: 更新碳酸锂期货行情 $(date -u +%Y-%m-%d_%H:%M)"
-            git push
+            pushed=0
+            for attempt in 1 2 3; do
+              if git push; then
+                pushed=1
+                break
+              fi
+              echo "推送被拒或失败，拉取远端并 rebase 后重试（第 ${attempt}/3 次）"
+              # 远端可能刚更新了 price.json，冲突时保留本次刚抓取的数据
+              git pull --rebase -X theirs origin "${GITHUB_REF_NAME}" || { git rebase --abort 2>/dev/null || true; exit 1; }
+            done
+            if [ "$pushed" -ne 1 ]; then
+              echo "重试 3 次后仍无法推送"
+              exit 1
+            fi
           fi
 
       - name: 失败告警（自动开 Issue）
